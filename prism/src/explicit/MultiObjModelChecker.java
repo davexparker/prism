@@ -76,8 +76,14 @@ import strat.StrategyMemory;
 /**
  * Multi-objective model checking for the explicit engine.
  *
- * <p>Currently supports {@link MDP}s, with R[C] (unbounded cumulative reward) objectives and
- * P objectives for LTL formulas; step-bounded R[C&lt;=k] and P[F&lt;=k] are not yet supported.
+ * <p>Currently supports {@link MDP}s and {@link IMDP}s, with R[C] (unbounded cumulative reward)
+ * objectives and, for MDPs only, P objectives for LTL formulas; step-bounded R[C&lt;=k] and
+ * P[F&lt;=k] are not yet supported.
+ *
+ * <p>For IMDPs, all objectives are evaluated under robust ("maxmin") semantics: the strategy
+ * maximises while the interval uncertainty is resolved adversarially (minimised), separately
+ * for each objective (see {@link #buildIMDPWeightedSolver}). Only value iteration and
+ * Gauss-Seidel are supported for IMDPs, not linear programming.
  */
 public class MultiObjModelChecker extends prism.MultiObjModelChecker
 {
@@ -104,7 +110,7 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 	 * Top-level entry point for multi-objective model checking.
 	 * Parses the query, validates it, and dispatches to Pareto or achievability computation.
 	 *
-	 * @param model          The explicit-state MDP
+	 * @param model          The explicit-state MDP or IMDP
 	 * @param expr           The multi(...) expression
 	 * @param statesOfInterest States of interest (must contain the single initial state)
 	 * @return TileList for Pareto queries; Double for achievability/numerical queries
@@ -175,6 +181,10 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 		// (skipped for step-bounded objectives, which are not supported below)
 		BitSet[] removed = new BitSet[ndModel.getNumStates()];
 		if (hasUnboundedMinReward(moQuery) && moQuery.numberOfStepBounded() == 0) {
+			if (ndModel instanceof IMDP) {
+				// Precondition for the graph-based algorithms used to be uncertainty-independent
+				((IMDP<Double>) ndModel).checkLowerBoundsArePositive();
+			}
 			boolean constraintsInfinite = removeInfiniteRewardChoicesForMin(ndModel, initState, instance.rewards, moQuery, removed, true);
 			boolean startInfinite = constraintsInfinite || removeInfiniteRewardChoicesForMin(ndModel, initState, instance.rewards, moQuery, removed, false);
 			if (startInfinite) {
@@ -182,8 +192,11 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 			}
 		}
 
-		// LP path: solve the entire query as a single occupancy-measure LP
+		// LP path: solve the entire query as a single occupancy-measure LP (MDP only)
 		if (settings.getChoice(PrismSettings.PRISM_MDP_MULTI_SOLN_METHOD) == Prism.MDP_MULTI_LP) {
+			if (!(ndModel instanceof MDP)) {
+				throw new PrismNotSupportedException("Multi-objective LP solving is not supported for " + ndModel.getModelType() + "s with the explicit engine; use -valiter");
+			}
 			if (numNumerical >= 2) {
 				throw new PrismNotSupportedException("Pareto curve computation is not supported with linear programming for the explicit engine; use -valiter");
 			}
@@ -199,7 +212,11 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 
 		// Value iteration path (no strategy generation)
 		if (mc.getGenStrat()) {
-			throw new PrismNotSupportedException("Currently, explicit engine supports strategy generation for multi-objective queries only with linear programming (-lp)");
+			if (ndModel instanceof MDP) {
+				throw new PrismNotSupportedException("Currently, explicit engine supports strategy generation for multi-objective queries only with linear programming (-lp)");
+			} else {
+				throw new PrismNotSupportedException("Currently, explicit engine does not support strategy generation for multi-objective queries on " + ndModel.getModelType() + "s");
+			}
 		}
 		Object result = checkMultiObjectiveValIter(ndModel, initState, instance, removed, acceptance);
 		if (result instanceof TileList) {
@@ -213,7 +230,8 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 	/**
 	 * Perform multi-objective model checking using value iteration (weighted-sum sweeps).
 	 * Handles both Pareto curve generation (numNumerical >= 2) and achievability/numerical
-	 * queries (numNumerical <= 1).
+	 * queries (numNumerical <= 1). Dispatches to an MDP- or IMDP-specific weighted-sum
+	 * solver depending on the model type.
 	 *
 	 * @param removed Choices to leave out, per state (null entries for none), as found by
 	 *                {@link #removeInfiniteRewardChoicesForMin}
@@ -229,6 +247,8 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 		WeightedObjectiveSolver solver;
 		if (model instanceof MDP) {
 			solver = buildExplicitWeightedSolver((MDP<Double>) model, initState, instance, removed, acceptance);
+		} else if (model instanceof IMDP) {
+			solver = buildIMDPWeightedSolver((IMDP<Double>) model, initState, instance, removed);
 		} else {
 			throw new PrismNotSupportedException("Multi-objective model checking is not supported for " + model.getModelType() + "s with the explicit engine");
 		}
@@ -791,6 +811,9 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 	 * finite values; the states that do not are left with no choices.
 	 * (As for the symbolic engine: see symbolic.comp.MultiObjModelChecker.)
 	 *
+	 * <p>Only the support of each choice is used, so for IMDPs (whose lower bounds must be
+	 * positive) this does not depend on how the uncertainty is resolved.
+	 *
 	 * @param rewards Reward structures, one per objective (already negated for minimising ones)
 	 * @param removed Choices removed so far, per state ({@code null} entries for none); updated
 	 * @param constraintsOnly Only consider upper-bounded (originally R_LE) objectives, not a
@@ -1200,7 +1223,7 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 	 */
 	private MDPModelChecker getMDPModelChecker()
 	{
-		return (MDPModelChecker) mc;
+		return mc instanceof MDPModelChecker ? (MDPModelChecker) mc : ((UMDPModelChecker) mc).mcMDP;
 	}
 
 	/**
@@ -1212,7 +1235,7 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 	 * <p>The returned combined value must be exactly the weighted sum of {@code pd2}. The VI
 	 * loop selects an action by the combined value but propagates {@code pd2}, so anything else
 	 * makes the greedy selection optimise a different quantity from the one being iterated, and
-	 * the iteration then has no fixed point.
+	 * the iteration then has no fixed point (see {@link #buildIMDPWeightedSolver}).
 	 *
 	 * <p>Does not include state reward — {@link #runWeightedMultiObjectiveVI} adds that
 	 * uniformly, since it doesn't depend on how a transition's uncertainty resolves.
@@ -1412,8 +1435,10 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 	 * picking a policy that is arbitrarily (or divergently) bad for an objective the combined
 	 * value doesn't see.
 	 *
-	 * <p>The model-specific part of how a choice's value is computed (e.g., using fixed
-	 * transition probabilities for an MDP) is supplied via {@code choiceValue}.
+	 * <p>Shared between the MDP and IMDP weighted solvers ({@link #buildExplicitWeightedSolver},
+	 * {@link #buildIMDPWeightedSolver}); the model-specific part of how a choice's value is
+	 * computed (fixed transition probabilities for MDP, worst-case interval resolution for
+	 * IMDP) is supplied via {@code choiceValue}.
 	 *
 	 * <p>The caller prunes choices (MEC-internal actions of positive-reward MECs for maximising
 	 * objectives, and choices leading to infinite minimising rewards) via {@code choiceAvailable},
@@ -1687,6 +1712,77 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 			}
 		}
 		return name.toString();
+	}
+
+	/**
+	 * Build a {@link WeightedObjectiveSolver} for IMDPs, under robust ("maxmin") semantics: the
+	 * policy maximises while the interval uncertainty is resolved adversarially (minimised).
+	 *
+	 * <p>Mirrors {@link #buildExplicitWeightedSolver}'s structure — upfront positive-MEC pruning
+	 * once per query (via {@link #classifyPositiveMecsForPruning}, model-agnostic already),
+	 * then a single {@link #runWeightedMultiObjectiveVI} pass per weight vector — but with one
+	 * IMDP-specific difference: each choice's value resolves the interval uncertainty once per
+	 * objective, against that objective's own worst case. The combined value used to select an
+	 * action is then the weighted sum of those, i.e. this maximises
+	 * {@code sum_i w_i * min_nature R_i} — the scalarisation of the robust guarantee vector,
+	 * which is what the Pareto curve is made of. It is deliberately <em>not</em>
+	 * {@code min_nature sum_i w_i * R_i} (a single resolution against the combined weighted
+	 * vector): that is a different, larger quantity (min of a sum &ge; sum of mins), it
+	 * corresponds to a point nature need not allow, and selecting by it while propagating the
+	 * per-objective values leaves the iteration with no fixed point — on models with genuinely
+	 * wide intervals the two disagree by enough that VI settles into a stable 2-cycle and never
+	 * converges.
+	 *
+	 * <p>Callers must have already negated minimising reward structures and canonicalised
+	 * {@code instance.moQuery} to R_MAX/R_GE via {@link MultiObjQuery#makeAllRewardUp()}.
+	 */
+	private WeightedObjectiveSolver buildIMDPWeightedSolver(IMDP<Double> imdp, int initState,
+	                                                          MultiObjQueryInstance<Rewards<Double>, BitSet> instance, BitSet[] removed)
+	        throws PrismException
+	{
+		int dim = instance.moQuery.numRewardObjectives();
+		List<Rewards<Double>> rewards = instance.rewards;
+
+		// Step-bounded R[C<=k] requires a different VI loop — deferred
+		for (int i = 0; i < dim; i++) {
+			if (instance.moQuery.getRewardStepBound(i) != -1) {
+				throw new PrismNotSupportedException("Step-bounded R[C<=k] objectives are not yet supported for multi-objective model checking with the explicit engine");
+			}
+		}
+
+		// Precondition for graph-based algorithms (prob0/ECComputer) to be uncertainty-independent
+		imdp.checkLowerBoundsArePositive();
+
+		MinMax maxMinUnc = MinMax.max().setMinUnc(true);
+
+		// Upfront precomputation, once per query (see buildExplicitWeightedSolver for the full
+		// rationale). classifyPositiveMecsForPruning is model-agnostic (graph/support-based
+		// only), so it applies unchanged to IMDP.
+		BitSet[] positiveMecForState = findUnreachablePositiveMecsForMax(imdp, initState, rewards, instance.moQuery, dim);
+		BiPredicate<Integer, Integer> choiceAvailable = (s, ch) ->
+				!(positiveMecForState[s] != null && imdp.allSuccessorsInSet(s, ch, positiveMecForState[s]))
+				&& (removed[s] == null || !removed[s].get(ch));
+
+		boolean useGS = settings.getChoice(PrismSettings.PRISM_MDP_MULTI_SOLN_METHOD) == Prism.MDP_MULTI_GAUSSSEIDEL;
+
+		ChoiceValueComputer choiceValue = (s, ch, psoln, w, pd2) -> {
+			DoubleIntervalDistribution did = IntervalUtils.extractDoubleIntervalDistribution(
+					imdp.getIntervalTransitionsIterator(s, ch), imdp.getNumTransitions(s, ch));
+
+			// Each objective's own value: resolved independently, against ITS OWN worst case.
+			// That independence is what makes each component a sound robust guarantee — the
+			// multi-objective query asks for a policy under which "whatever nature does, R_i is
+			// at least v_i" holds for every i separately, and the nature strategies attaining
+			// those minima are generally different ones.
+			double d2 = 0.0;
+			for (int i = 0; i < dim; i++) {
+				pd2[i] = IDTMC.mvMultUncSingle(did, psoln[i], maxMinUnc) + rewards.get(i).getTransitionReward(s, ch);
+				d2 += w[i] * pd2[i];
+			}
+			return d2;
+		};
+
+		return weights -> runWeightedMultiObjectiveVI(imdp, rewards, weights, initState, useGS, choiceAvailable, choiceValue, null);
 	}
 
 	/**
