@@ -141,12 +141,15 @@ for a query such as `Pmax=? [ F "goal" ]`, the strategy should achieve the optim
 for a bound such as `P>=0.5 [ F "goal" ]`, it should be a witness if the property holds and a counterexample if not.
 Subformulas nested inside the property's operators are checked on the original model, not under the strategy.
 For POMDPs, whose results are approximate, the strategy's value should be no better than the computed bound.
+For a multi-objective query on an MDP, such as `multi(R{"a"}max=? [ C ], R{"b"}<=5 [ C ])`,
+each objective is checked separately under the strategy:
+the numerical objective, if any, should have the optimal value, and the others should meet their bounds.
 The outcome is shown after the usual test result as `Testing result: strategy PASS`
 (or `FAIL`, `UNSUPPORTED` or `SKIPPED`, with an explanation).
 Strategies that cannot be generated or applied, e.g., where an action labels several choices in a state,
 are reported as unsupported.
 Properties are skipped if they are not a single `P`, `R`, ... operator (possibly compared with a constant),
-or use a filter other than `state`, or are multi-objective queries.
+or use a filter other than `state`, or are Pareto queries or unsatisfiable multi-objective queries.
 Where a strategy leaves a reachable state's choice undefined for an unknown reason,
 the first choice is used (strategy export would report an error), and a warning is shown.
 As with `-exportstrat`, generating strategies may mean that PRISM switches to the explicit engine,
