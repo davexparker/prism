@@ -1,0 +1,19 @@
+// RESULT: 1
+multi(Pmax=? [ F s=2 ]);
+
+// Picking [a] with probability p: 0.6p + (1-p) >= 0.95 for s=2, so p <= 0.125
+// RESULT: 0.125
+multi(Pmax=? [ F s=1 ], P>=0.95 [ F s=2 ]);
+
+// RESULT: true
+multi(P>=0.99 [ F s=1 ], P>=0.6 [ F s=2 ]);
+
+// RESULT: false
+multi(P>=0.99 [ F s=1 ], P>=0.61 [ F s=2 ]);
+
+// For Pmin, nature maximises: 0.4p for s=3, with p >= 0.5 for s=1
+// RESULT: 0.2
+multi(Pmin=? [ F s=3 ], P>=0.5 [ F s=1 ]);
+
+// RESULT: [(1,0.6),(0,1)]
+multi(Pmax=? [ F s=1 ], Pmax=? [ F s=2 ]);

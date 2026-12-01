@@ -43,6 +43,7 @@ import acceptance.AcceptanceOmega;
 import acceptance.AcceptanceRabin;
 import acceptance.AcceptanceType;
 import automata.DA;
+import common.Interval;
 import common.IterableStateSet;
 import explicit.rewards.Rewards;
 import explicit.rewards.RewardsSimple;
@@ -50,6 +51,7 @@ import parser.ast.Expression;
 import parser.ast.ExpressionFunc;
 import parser.ast.ExpressionQuant;
 import parser.ast.ExpressionReward;
+import parser.ast.ExpressionTemporal;
 import parser.ast.RelOp;
 import prism.MultiObjModelCheckerUtils;
 import prism.MultiObjQuery;
@@ -77,8 +79,8 @@ import strat.StrategyMemory;
  * Multi-objective model checking for the explicit engine.
  *
  * <p>Currently supports {@link MDP}s and {@link IMDP}s, with R[C] (unbounded cumulative reward)
- * objectives and, for MDPs only, P objectives for LTL formulas; step-bounded R[C&lt;=k] and
- * P[F&lt;=k] are not yet supported.
+ * objectives and P objectives, for LTL formulas for MDPs, and for (unbounded) reachability for IMDPs;
+ * step-bounded R[C&lt;=k] and P[F&lt;=k] are not yet supported.
  *
  * <p>For IMDPs, all objectives are evaluated under robust ("maxmin") semantics: the strategy
  * maximises while the interval uncertainty is resolved adversarially (minimised), separately
@@ -147,6 +149,15 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 		}
 		MultiObjModelCheckerUtils.validateQueryStructure(moQuery);
 
+		// P objectives on IMDPs: only (unbounded) reachability, converted to reward objectives
+		// on a product of the IMDP with a flag for each (see constructReachProductForIMDP)
+		IMDPReachProduct reachProduct = null;
+		if (moQuery.numProbObjectives() > 0 && ndModel instanceof IMDP) {
+			reachProduct = constructReachProductForIMDP((IMDP<Double>) ndModel, statesOfInterest.nextSetBit(0), moQuery);
+			ndModel = reachProduct.product;
+			moQuery = reachProduct.moQuery;
+		}
+
 		// P objectives: checked on the product of the model with a DA for each
 		int numProb = moQuery.numProbObjectives();
 		List<LTLModelChecker.LTLProduct<MDP<Double>>> products = new ArrayList<>();
@@ -169,11 +180,18 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 		List<Rewards<Double>> rewardsList = new ArrayList<>(n);
 		for (int i = 0; i < n; i++) {
 			if (moQuery.isProbabilityObjective(i)) continue;
+			if (reachProduct != null && reachProduct.reachRewards.get(i) != null) {
+				rewardsList.add(reachProduct.reachRewards.get(i));
+				continue;
+			}
 			ExpressionReward exprReward = (ExpressionReward) expr.getOperand(i);
 			int r = exprReward.getRewardStructIndexByIndexObject(mc.getRewardGenerator(model), mc.getConstantValues());
 			Rewards<Double> rewards = (Rewards<Double>) mc.constructRewards(model, r);
 			for (LTLModelChecker.LTLProduct<MDP<Double>> product : products) {
 				rewards = rewards.liftFromModel(product);
+			}
+			if (reachProduct != null) {
+				rewards = reachProduct.liftRewards(rewards);
 			}
 			rewardsList.add(rewards);
 		}
@@ -192,7 +210,7 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 		// (the DAs for P_MIN/P_LE objectives were built for the negated formula)
 		moQuery.makeAllProbUp();
 
-		int initState = products.isEmpty() ? statesOfInterest.nextSetBit(0) : ndModel.getFirstInitialState();
+		int initState = ndModel == model ? statesOfInterest.nextSetBit(0) : ndModel.getFirstInitialState();
 		int numNumerical = moQuery.numberOfNumerical();
 
 		// Remove choices from which some minimising reward objective would be infinite:
@@ -1033,6 +1051,142 @@ public class MultiObjModelChecker extends prism.MultiObjModelChecker
 			}
 		}
 		return graph;
+	}
+
+	/**
+	 * For IMDPs: the product built by {@link #constructReachProductForIMDP}, the query with
+	 * its P objectives converted to reward objectives, and their reward structures.
+	 */
+	private static class IMDPReachProduct
+	{
+		/** The product IMDP */
+		IMDPSimple<Double> product;
+		/** The state of the original IMDP for each product state */
+		int[] modelState;
+		/** The query, with P objectives replaced by reward objectives */
+		MultiObjQuery moQuery;
+		/** For each objective (by position in the query), its reward structure if it was a P objective, else null */
+		List<Rewards<Double>> reachRewards;
+
+		/**
+		 * Lift a reward structure for the original IMDP to the product.
+		 */
+		Rewards<Double> liftRewards(Rewards<Double> rewards)
+		{
+			int n = product.getNumStates();
+			RewardsSimple<Double> lifted = new RewardsSimple<>(n);
+			for (int p = 0; p < n; p++) {
+				int s = modelState[p];
+				double sr = rewards.getStateReward(s);
+				if (sr != 0) lifted.setStateReward(p, sr);
+				for (int ch = 0, nc = product.getNumChoices(p); ch < nc; ch++) {
+					double tr = rewards.getTransitionReward(s, ch);
+					if (tr != 0) lifted.setTransitionReward(p, ch, tr);
+				}
+			}
+			return lifted;
+		}
+	}
+
+	/**
+	 * For multi-objective model checking of IMDPs: convert P objectives for (unbounded) reachability,
+	 * {@code P[ a U b ]} (including {@code F b}), into reward objectives (Pmax/P&gt;=/Pmin/P&lt;= into
+	 * Rmax/R&gt;=/Rmin/R&lt;=, with the same bounds), on the product of the IMDP with a flag for each,
+	 * from the initial state. The flag records whether the objective is already decided, i.e.,
+	 * whether a state where {@code b} holds, or where neither {@code a} nor {@code b} does, has been
+	 * visited. The reward is 1 for each choice of a state where it is not yet decided and {@code b}
+	 * holds, so the expected total reward is the probability of {@code a U b}, however the intervals
+	 * are resolved, and it is collected at most once on any path (so no end component has positive reward).
+	 */
+	private IMDPReachProduct constructReachProductForIMDP(IMDP<Double> imdp, int initState, MultiObjQuery moQuery) throws PrismException
+	{
+		int numObjs = moQuery.numObjectives();
+		int numProb = moQuery.numProbObjectives();
+		if (numProb > 30) {
+			throw new PrismNotSupportedException("At most 30 P objectives are supported for multi-objective model checking of IMDPs");
+		}
+		// The sets of states satisfying a and b, for each P objective
+		BitSet[] aStates = new BitSet[numProb];
+		BitSet[] bStates = new BitSet[numProb];
+		for (int j = 0; j < numProb; j++) {
+			Expression pathFormula = moQuery.getPathFormula(moQuery.getOrigPositionProb(j));
+			Expression canon = pathFormula.isSimplePathFormula() ? Expression.convertSimplePathFormulaToCanonicalForm(pathFormula) : null;
+			if (!(canon instanceof ExpressionTemporal) || ((ExpressionTemporal) canon).getOperator() != ExpressionTemporal.P_U || ((ExpressionTemporal) canon).hasBounds()) {
+				throw new PrismNotSupportedException("Only P objectives for (unbounded) reachability, F or U, are supported for multi-objective model checking of IMDPs");
+			}
+			aStates[j] = mc.checkExpression(imdp, ((ExpressionTemporal) canon).getOperand1(), null).getBitSet();
+			bStates[j] = mc.checkExpression(imdp, ((ExpressionTemporal) canon).getOperand2(), null).getBitSet();
+		}
+
+		// Build the (reachable part of the) product: state (s, flags), with bit j of flags set
+		// once P objective j is decided
+		IMDPSimple<Double> product = new IMDPSimple<>();
+		List<Integer> modelStates = new ArrayList<>();
+		List<Integer> flagsList = new ArrayList<>();
+		Map<Long, Integer> index = new HashMap<>();
+		java.util.function.BiFunction<Integer, Integer, Integer> productState = (s, flags) -> index.computeIfAbsent(((long) s << 32) | flags, key -> {
+			modelStates.add(s);
+			flagsList.add(flags);
+			return product.addState();
+		});
+		product.addInitialState(productState.apply(initState, 0));
+		for (int p = 0; p < modelStates.size(); p++) {
+			int s = modelStates.get(p);
+			int flags = flagsList.get(p);
+			int flagsNext = flags;
+			for (int j = 0; j < numProb; j++) {
+				if (bStates[j].get(s) || !aStates[j].get(s)) {
+					flagsNext |= 1 << j;
+				}
+			}
+			for (int ch = 0, nc = imdp.getNumChoices(s); ch < nc; ch++) {
+				Distribution<Interval<Double>> distr = new Distribution<>(imdp.getIntervalEvaluator());
+				for (Iterator<Map.Entry<Integer, Interval<Double>>> it = imdp.getIntervalTransitionsIterator(s, ch); it.hasNext(); ) {
+					Map.Entry<Integer, Interval<Double>> e = it.next();
+					distr.add(productState.apply(e.getKey(), flagsNext), e.getValue());
+				}
+				product.addActionLabelledChoice(p, distr, imdp.getAction(s, ch));
+			}
+		}
+		int n = product.getNumStates();
+		mainLog.println("\nProduct with flags for " + numProb + " reachability objective" + (numProb == 1 ? "" : "s") + " has " + product.infoString());
+
+		IMDPReachProduct result = new IMDPReachProduct();
+		result.product = product;
+		result.modelState = modelStates.stream().mapToInt(Integer::intValue).toArray();
+
+		// Reward structures for the P objectives
+		result.reachRewards = new ArrayList<>(numObjs);
+		for (int i = 0; i < numObjs; i++) {
+			result.reachRewards.add(null);
+		}
+		for (int j = 0; j < numProb; j++) {
+			RewardsSimple<Double> rewards = new RewardsSimple<>(n);
+			for (int p = 0; p < n; p++) {
+				if ((flagsList.get(p) >> j & 1) == 0 && bStates[j].get(result.modelState[p])) {
+					for (int ch = 0, nc = product.getNumChoices(p); ch < nc; ch++) {
+						rewards.setTransitionReward(p, ch, 1.0);
+					}
+				}
+			}
+			result.reachRewards.set(moQuery.getOrigPositionProb(j), rewards);
+		}
+
+		// The query, with the P objectives as reward objectives (an upper bound b for a reward
+		// is kept as b, whereas for a probability the query stores 1-b)
+		result.moQuery = new MultiObjQuery(numObjs);
+		for (int i = 0; i < numObjs; i++) {
+			OpRelOpBound opInfo = moQuery.getOpRelOpBound(i);
+			if (!moQuery.isProbabilityObjective(i)) {
+				result.moQuery.add(opInfo, moQuery.getOperator(i), moQuery.getBound(i), moQuery.getStepBound(i), i, null);
+				continue;
+			}
+			OpRelOpBound opInfoR = new OpRelOpBound("R", opInfo.getRelOp(), opInfo.isNumeric() ? null : opInfo.getBound());
+			Operator op = moQuery.getOperator(i);
+			Operator opR = op == Operator.P_MAX ? Operator.R_MAX : op == Operator.P_GE ? Operator.R_GE : op == Operator.P_MIN ? Operator.R_MIN : Operator.R_LE;
+			result.moQuery.add(opInfoR, opR, opInfo.isNumeric() ? -1.0 : opInfo.getBound(), -1, i, null);
+		}
+		return result;
 	}
 
 	/**

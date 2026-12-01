@@ -28,6 +28,43 @@ multi(R{"r1"}>=6.5 [ C ],R{"r2"}>=1.5 [ C ]);
 // RESULT: [(6,1),(1,6)]
 multi(R{"r1"}max=? [ C ],R{"r2"}max=? [ C ]);
 
-// P objectives are not supported for IMDPs
+// P objectives for reachability (F or U), each also under its own worst case: [toS1] reaches
+// s=1 with probability at least 0.6 and s=2 with at least 0.1, and [toS2] the other way round;
+// for Pmin/P<=, nature maximises (at most 0.9 or 0.4).
+// RESULT: 0.6
+multi(Pmax=? [ F s=1 ]);
+
+// RESULT: 0.4
+multi(Pmin=? [ F s=1 ]);
+
+// Picking [toS1] with probability p: 0.1+0.5p for s=1, 0.6-0.5p >= 0.5 for s=2, so p <= 0.2
+// RESULT: 0.2
+multi(Pmax=? [ F s=1 ],P>=0.5 [ F s=2 ]);
+
+// RESULT: 0.2
+multi(Pmax=? [ s!=2 U s=3 ],P>=0.5 [ F s=2 ]);
+
+// RESULT: true
+multi(P>=0.2 [ F s=1 ],P>=0.5 [ F s=2 ]);
+
+// RESULT: false
+multi(P>=0.25 [ F s=1 ],P>=0.5 [ F s=2 ]);
+
+// For P<=, nature maximises: 0.4+0.5p <= 0.5, so p <= 0.2, and then 0.1+0.5p for s=1
+// RESULT: 0.2
+multi(Pmax=? [ F s=1 ],P<=0.5 [ F s=1 ]);
+
+// Nature maximises s=2 (at most 0.4+0.5(1-p)), with 0.1+0.5p >= 0.5 for s=1, so p >= 0.8
+// RESULT: 0.4
+multi(Pmin=? [ F s=2 ],P>=0.5 [ F s=1 ]);
+
+// With rewards: 10 for s=1, so 1+5p, with p <= 0.2
+// RESULT: 2.0
+multi(R{"r1"}max=? [ C ],P>=0.5 [ F s=2 ]);
+
+// RESULT: [(0.6,0.1),(0.1,0.6)]
+multi(Pmax=? [ F s=1 ],Pmax=? [ F s=2 ]);
+
+// Other P objectives are not supported for IMDPs
 // RESULT: Error:not supported
-multi(R{"r1"}max=? [ C ],P>=0.5 [ F s=1 ]);
+multi(R{"r1"}max=? [ C ],P>=0.5 [ G F s=1 ]);

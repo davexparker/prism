@@ -1,0 +1,18 @@
+// IMDP multi-objective model checking with P objectives for reachability, where reaching
+// a target can take several attempts, and one target leads on to another.
+// From s=0, [a] reaches s=1 with probability in [0.5,0.8], and otherwise returns to s=0,
+// so it reaches s=1 with probability 1, whatever the intervals; [b] likewise reaches s=2.
+// From s=1, s=2 is reached with probability in [0.6,0.9], otherwise s=3. So [a] gives F s=1
+// with probability 1, F s=2 with at least 0.6 and F s=3 with at most 0.4, and [b] gives F s=2
+// with probability 1.
+
+mdp
+
+module m
+	s : [0..3] init 0;
+
+	[a] s=0 -> [0.5,0.8]:(s'=1) + [0.2,0.5]:(s'=0);
+	[b] s=0 -> [0.5,0.8]:(s'=2) + [0.2,0.5]:(s'=0);
+	[c] s=1 -> [0.6,0.9]:(s'=2) + [0.1,0.4]:(s'=3);
+	[done] s>=2 -> true;
+endmodule
