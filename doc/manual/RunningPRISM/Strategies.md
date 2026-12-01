@@ -119,9 +119,13 @@ several other options are available for induced model export:
 
 PRISM generates several types of strategies. The simplest are *memoryless deterministic* strategies, which pick a single action in each state, as in the examples above. For some query types (e.g., step-bounded properties, or LTL-based properties), *finite-memory* strategies are generated, where an additional memory value is used. For these, induced models or Dot files are most useful since they will also show how the memory values are updated as the strategy is executed. Note that, in these cases, the state indices of the strategy will correspond to the product model constructed during model checking, not the original model. The product model can be exported using the `-exportprodtrans` and `-exportprodstates` switches.
 For [multi-objective queries](../PropertySpecification/Multi-objectiveProperties.md) on MDPs,
-strategies are generated only with linear programming (`-lp`), and not yet for queries with `P` objectives. They are *randomised*: they pick actions with some probability (e.g., `0.75:a+0.25:c`).
+strategies are generated only with linear programming (`-lp`). They are *randomised*: they pick actions with some probability (e.g., `0.75:a+0.25:c`).
 Where an optimal strategy has to stay in some part of the model forever, but only with some probability,
 it also has finite memory: its memory changes from `0` to `stay` when it decides to stay there.
+For queries with `P` objectives, the strategy's states are those of the original model, and its memory
+also includes the state of an automaton for each `P` objective, e.g., `(1,0,stay_1)`.
+There may then be several ways to stay forever, named after the objectives they satisfy
+(e.g., `stay_1_3` for the 1st and 3rd objectives of the query).
 
 ## Checking strategies
 
