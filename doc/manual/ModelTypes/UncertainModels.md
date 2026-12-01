@@ -88,8 +88,9 @@ Model checking is supported for:
 
 - the `P` operator, including single temporal operators and LTL formulae
 - the `R` operator, for the expected reward to reach a target or satisfy a co-safe LTL formula, or total (possibly discounted) reward
-- for IMDPs, [multi-objective](../PropertySpecification/Multi-objectiveProperties.md) queries whose objectives are all expected total rewards,
-  e.g., `multi(R{"time"}min=? [ C ], R{"energy"}<=1.45 [ C ])`;
+- for IMDPs, [multi-objective](../PropertySpecification/Multi-objectiveProperties.md) queries whose objectives are expected total rewards
+  or probabilities of reachability, e.g., `multi(R{"time"}min=? [ C ], R{"energy"}<=1.45 [ C ])`
+  or `multi(Pmax=? [ F "goal" ], P<=0.1 [ F "fail" ])`;
   these use a single `min` or `max` for each objective, as for MDPs,
   and each objective is evaluated for the worst case (for that objective) of the probabilities selected from intervals
 

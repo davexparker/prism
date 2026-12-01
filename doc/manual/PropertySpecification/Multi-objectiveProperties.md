@@ -91,7 +91,7 @@ There are some restrictions
 
 - Multi-objective queries are implemented in the sparse engine. If the hybrid engine is selected, PRISM switches to the sparse engine automatically; the MTBDD engine is not supported.
 - The explicit engine also supports multi-objective queries, but not time-bounded objectives.
-  It supports them for [IMDPs](../ModelTypes/UncertainModels.md) too, but only with value iteration or Gauss-Seidel, and only for expected total rewards (`R[ C ]`).
+  It supports them for [IMDPs](../ModelTypes/UncertainModels.md) too, but only with value iteration or Gauss-Seidel, and only for expected total rewards (`R[ C ]`) and probabilities of reachability (`P[ F ... ]` or `P[ ... U ... ]`).
 - Linear programming does not support time-bounded objectives or Pareto queries; use value iteration for these.
 - Values are only computed from a single initial state.
 - Fairness and interval iteration are not supported.
